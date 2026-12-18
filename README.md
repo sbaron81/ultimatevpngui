@@ -63,6 +63,31 @@ outras distribuições, instale os pacotes equivalentes.
 
 **1. Baixe o projeto**
 
+Escolha uma das formas abaixo. Em todas, use uma pasta de nome fixo: o
+autostart (passo 5) grava o caminho dela.
+
+*Uma versão publicada (recomendado).* Veja a versão mais recente em
+[Releases](https://github.com/sbaron81/ultimatevpngui/releases) e ajuste
+`VERSAO`:
+
+```bash
+VERSAO=0.1.0
+mkdir -p ~/.local/opt
+curl -L "https://github.com/sbaron81/ultimatevpngui/archive/refs/tags/v${VERSAO}.tar.gz" \
+  | tar -xz -C ~/.local/opt
+mv ~/.local/opt/ultimatevpngui-${VERSAO} ~/.local/opt/ultimatevpngui
+cd ~/.local/opt/ultimatevpngui
+```
+
+*Com git, numa versão publicada:*
+
+```bash
+git clone --branch v0.1.0 https://github.com/sbaron81/ultimatevpngui.git
+cd ultimatevpngui
+```
+
+*Com git, na versão em desenvolvimento* (`main`, pode estar instável):
+
 ```bash
 git clone https://github.com/sbaron81/ultimatevpngui.git
 cd ultimatevpngui
@@ -133,6 +158,42 @@ Icon=$PWD/icons/ultimatevpngui-connected.svg
 X-GNOME-Autostart-enabled=true
 EOF
 ```
+
+## Atualização
+
+1. Desconecte as VPNs e feche o app (**Sair**, no menu do ícone).
+2. Atualize os arquivos, do mesmo jeito que instalou:
+
+   *Pelo arquivo da versão:* baixe a versão nova e substitua a pasta.
+
+   ```bash
+   VERSAO=0.2.0
+   rm -rf ~/.local/opt/ultimatevpngui
+   curl -L "https://github.com/sbaron81/ultimatevpngui/archive/refs/tags/v${VERSAO}.tar.gz" \
+     | tar -xz -C ~/.local/opt
+   mv ~/.local/opt/ultimatevpngui-${VERSAO} ~/.local/opt/ultimatevpngui
+   cd ~/.local/opt/ultimatevpngui
+   ```
+
+   *Com git, numa versão publicada:*
+
+   ```bash
+   git fetch --tags
+   git checkout v0.2.0
+   ```
+
+   *Com git, no `main`:* `git pull`
+3. Rode o instalador de novo. Os helpers root são uma cópia em
+   `/usr/local/libexec/ultimatevpngui/` e **não se atualizam sozinhos**:
+
+   ```bash
+   sudo ./install/install-helpers.sh
+   ```
+4. Abra o app de novo (`./bin/ultimatevpngui.py`).
+
+Seus perfis ficam em `~/.config/ultimatevpngui/`, fora da pasta do projeto, e
+não são afetados pela atualização. Veja o que mudou em cada versão em
+[Releases](https://github.com/sbaron81/ultimatevpngui/releases).
 
 ## Uso
 
