@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.server
 import ipaddress
 import json
+import os
 import re
 import secrets
 import ssl
@@ -33,17 +34,16 @@ ENCRYPTIONS = {
     "AES256": "aes256",
     "AES128GCM": "aes128gcm16",
     "AES256GCM": "aes256gcm16",
-    "3DES": "3des",
 }
 AUTHS = {
     "SHA1": "sha1",
     "SHA256": "sha256",
     "SHA384": "sha384",
     "SHA512": "sha512",
-    "MD5": "md5",
 }
+# Sem 3DES, MD5 e DH 1/2: o helper root também os recusa.
 DH_GROUPS = {
-    "1": "modp768", "2": "modp1024", "5": "modp1536", "14": "modp2048",
+    "5": "modp1536", "14": "modp2048",
     "15": "modp3072", "16": "modp4096", "17": "modp6144", "18": "modp8192",
     "19": "ecp256", "20": "ecp384", "21": "ecp521",
 }
@@ -81,7 +81,6 @@ DEFAULTS: dict[str, str] = {
     "pfs": "1",
     "p2_dh": "21",
     "ca_file": "",
-    "helper": "",
     "test_ip": "",
 }
 KEYS = tuple(DEFAULTS)
@@ -133,10 +132,15 @@ def parse_profile(text: str) -> dict[str, str]:
     return values
 
 
+MIN_PREFIX = 8
+RESERVED_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")]
+
+
 def connection_name(profile_name: str) -> str:
-    """Nome da conexão no strongSwan: o helper só aceita o prefixo 'uvpn-'."""
-    slug = re.sub(r"[^a-z0-9]+", "-", profile_name.lower()).strip("-")[:40] or "perfil"
-    return f"uvpn-{slug}"
+    """Nome da conexão no strongSwan: o helper só aceita 'uvpn-<uid>-...',
+    com o uid de quem chamou o sudo."""
+    slug = re.sub(r"[^a-z0-9]+", "-", profile_name.lower()).strip("-")[:32] or "perfil"
+    return f"uvpn-{os.getuid()}-{slug}"
 
 
 def _ike_proposal(enc: str, auth: str, dhs: list[str]) -> str:
@@ -178,8 +182,10 @@ def validate(values: dict[str, str]) -> list[str]:
     for n in nets:
         try:
             net = ipaddress.ip_network(n, strict=False)
-            if net.version != 4 or net.prefixlen == 0:
-                errors.append(f"Rede remota deve ser IPv4 específica (não 0.0.0.0/0): {n}")
+            if net.version != 4 or net.prefixlen < MIN_PREFIX:
+                errors.append(f"Rede remota deve ser IPv4 com prefixo /{MIN_PREFIX} ou maior: {n}")
+            elif any(net.overlaps(r) for r in RESERVED_NETS):
+                errors.append(f"Rede remota sobrepõe loopback, link-local ou multicast: {n}")
         except ValueError:
             errors.append(f"Rede remota inválida: {n}")
     for key, label, lo, hi in (
@@ -287,7 +293,15 @@ def saml_authenticate(
     A URL de login contém material temporário de autenticação: é entregue
     só a open_url() e nunca deve ser registrada em log.
     """
-    server = http.server.HTTPServer(("127.0.0.1", callback_port), _Callback)
+    # A porta é ocupada ANTES de abrir o navegador: se outro processo já a
+    # estiver usando, a conexão falha aqui e o token nunca é enviado a ele.
+    try:
+        server = http.server.HTTPServer(("127.0.0.1", callback_port), _Callback)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Porta de callback {callback_port} indisponível ({exc.strerror}): outro "
+            "programa está usando essa porta. Feche-o ou troque a porta em "
+            "Configurações avançadas.") from None
     server.done = threading.Event()
     server.token = None
     thread = threading.Thread(target=server.serve_forever, daemon=True)

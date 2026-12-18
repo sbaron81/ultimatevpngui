@@ -32,6 +32,9 @@ de VPN é um plugin (um script), então é fácil acrescentar outros.
   Conectividade (ping em IPs de teste definidos no perfil).
 - **Perfis em arquivos de texto** (`chave = valor`), gravados com
   permissão `0600`.
+- **Sem root para quem usa sua conta:** os clientes de VPN rodam por helpers
+  root que filtram a configuração, então um `.ovpn` ou perfil recebido de
+  terceiros não consegue executar programas como root.
 
 ![Cadastro IPsec + SAML](docs/screenshots/ipsec-form.png)
 
@@ -80,40 +83,41 @@ Instale só os que for usar:
 sudo apt install openfortivpn openvpn
 ```
 
-Libere esses clientes no `sudo` sem senha, pois o app roda sem terminal e
-não tem como digitar a senha. O comando valida a regra com `visudo` antes de
-instalá-la:
+Não é preciso criar regra de `sudo` para eles: o app os inicia pelo helper
+do passo 4.
+
+**4. Instale os helpers root e a regra do sudoers**
 
 ```bash
-cat > /tmp/ultimatevpngui.sudoers <<EOF
-$USER ALL=(root) NOPASSWD: $(command -v openfortivpn || echo /usr/bin/openfortivpn), /usr/sbin/openvpn, /usr/bin/kill, /usr/bin/pkill
-EOF
-sudo visudo -cf /tmp/ultimatevpngui.sudoers \
-  && sudo install -m 440 -o root -g root /tmp/ultimatevpngui.sudoers /etc/sudoers.d/ultimatevpngui
-rm -f /tmp/ultimatevpngui.sudoers
+sudo ./install/install-helpers.sh
 ```
 
-> `kill` e `pkill` são usados para desconectar. Liberá-los sem senha permite
-> encerrar qualquer processo como root; se preferir não fazer isso, veja a
-> alternativa com `SUDO_ASKPASS` em [Privilégios](#privilégios-e-segurança).
-> Se você compilou o `openfortivpn` em `/usr/local/bin`, o plugin usa esse
-> binário: coloque esse caminho na regra.
-
-**4. Instale o helper do IPsec (plugin FortiClient IPsec + SAML)**
-
-```bash
-sudo ./install/install-ipsec-helper.sh
-```
+O app roda sem terminal e não tem como digitar a senha do `sudo`. Por isso
+os clientes de VPN são iniciados por dois helpers root pequenos, que o
+script libera no `sudo` sem senha. Liberar o `openvpn` ou o `openfortivpn`
+diretamente daria root a qualquer programa da sua conta (veja
+[Privilégios](#privilégios-e-segurança)).
 
 O script:
 - instala os pacotes do strongSwan que faltarem (`strongswan-swanctl`,
-  `libcharon-extra-plugins` etc.);
-- copia o helper e a biblioteca VICI (conferida por SHA256) para
-  `/usr/local/libexec/ultimatevpngui/`, como root;
-- cria `/etc/sudoers.d/ultimatevpngui-ipsec`, que libera sem senha só esse
-  helper.
+  `libcharon-extra-plugins` etc.), usados pelo FortiClient IPsec + SAML;
+- copia para `/usr/local/libexec/ultimatevpngui/`, como root:
+  - `vpn-process-helper.py`, que inicia e encerra o `openvpn` e o
+    `openfortivpn`;
+  - `ipsec-vici-helper.py` e a biblioteca VICI (conferida por SHA256), que
+    sobem os túneis IPsec;
+- cria `/etc/sudoers.d/ultimatevpngui`, que libera sem senha **só esses dois
+  helpers**;
+- avisa se outra regra em `/etc/sudoers.d/` ainda libera `openvpn`,
+  `openfortivpn`, `kill` ou `pkill`.
 
 Rode-o de novo sempre que atualizar o projeto.
+
+> Atualizando de uma versão anterior? O script substitui a regra antiga
+> `/etc/sudoers.d/ultimatevpngui` (que liberava `openvpn`, `openfortivpn`,
+> `kill` e `pkill` com qualquer argumento) e remove
+> `/etc/sudoers.d/ultimatevpngui-ipsec`. Desconecte as VPNs antes de
+> atualizar.
 
 **5. (Opcional) Iniciar junto com a sessão**
 
@@ -184,15 +188,40 @@ test_ip = 10.0.0.1, 10.0.0.2
 As chaves `type`, `saml`, `browser` e `test_ip` são só do app: o plugin as
 remove antes de entregar o arquivo ao `openfortivpn`/`openvpn`.
 
+**O que o helper aceita.** Antes de iniciar o cliente, o helper root filtra a
+configuração por uma lista de permissões:
+- **OpenVPN:** as diretivas usuais de cliente (`remote`, `ca`, `cert`,
+  `key`, `tls-auth`, `auth-user-pass`, `route`, `redirect-gateway`,
+  `data-ciphers`...) e os blocos embutidos (`<ca>`, `<key>`, ...). São
+  recusadas as que executam programas, carregam bibliotecas ou gravam
+  arquivos: `up`, `down`, `route-up`, `script-security`, `plugin`,
+  `management`, `log`, `status`, `config`, entre outras.
+- **openfortivpn:** as chaves conhecidas (`host`, `port`, `username`,
+  `password`, `trusted-cert`, `realm`, `set-routes`...). São recusadas
+  `pppd-plugin`, `pppd-log`, `pppd-call` e `pppd-ipparam`.
+- Diretivas desconhecidas também são recusadas, com uma mensagem no log
+  indicando qual foi.
+- Os arquivos citados (`ca`, `cert`, `key`, `auth-user-pass`, `ca-file`...)
+  precisam de caminho absoluto e são lidos **com as suas permissões**: o
+  perfil não consegue fazer o root ler um arquivo que você não poderia ler.
+
+**Navegador.** A chave `browser` aceita só navegadores conhecidos
+(`xdg-open`, `firefox`, `google-chrome`, `chromium`, `brave-browser`,
+`microsoft-edge`, `opera`, `vivaldi` e variantes). Outro valor vira
+`xdg-open`.
+
 **Teste de conectividade.** A aba Conectividade faz um ping (1 pacote,
 timeout de 2 s) em cada IP de `test_ip`/`test_ips` (vários IPs separados por
 vírgula ou em linhas repetidas). Serve para confirmar que o outro lado do
 túnel responde.
 
-**Diretórios extras de perfis.** Para usar perfis de outra pasta (por
-exemplo, uma pasta sincronizada), liste os diretórios, um por linha, em
-`~/.config/ultimatevpngui/profile_dirs`. Perfis criados pelo app vão sempre
-para `~/.config/ultimatevpngui/profiles/`.
+**Diretórios extras de perfis.** Para usar perfis de outra pasta, liste os
+diretórios, um por linha, em `~/.config/ultimatevpngui/profile_dirs`. Perfis
+criados pelo app vão sempre para `~/.config/ultimatevpngui/profiles/`.
+
+> Os perfis podem conter senhas e PSKs em texto puro. Evite apontar para
+> pastas sincronizadas com a nuvem (Google Drive, Dropbox, OneDrive...): lá
+> as permissões `0600` não valem e o arquivo fica copiado no provedor.
 
 ## Fortinet IPsec + SAML
 
@@ -204,18 +233,23 @@ DH das fases 1 e 2, tempos de chave, DPD, replay e PFS.
 
 Valores padrão: IKEv2, AES128/AES256 com SHA256, DH 21 nas duas fases (PFS),
 chave de 86400 s na fase 1 e 43200 s na fase 2, SAML na porta 9443 e
-callback local na porta 8020.
+callback local na porta 8020. Algoritmos considerados quebrados (3DES, MD5,
+DH 1 e 2) não são oferecidos.
 
 **Redes remotas.** O FortiClient recebe do gateway as redes da VPN; o
 strongSwan precisa que elas sejam informadas no perfil (em CIDR). Se o
 gateway não aceitar alguma delas, ou se a rota não passar pelo IP virtual da
-VPN, a conexão é encerrada. `0.0.0.0/0` não é aceito.
+VPN, a conexão é encerrada. Por segurança, só são aceitas redes com prefixo
+`/8` ou maior, fora de loopback, link-local e multicast: redes amplas como
+`0.0.0.0/1` mandariam todo o tráfego para o gateway.
 
 **Como conecta:**
 1. Um processo em background, rodando como o seu usuário, faz a
    pré-autenticação SAML no gateway, abre o callback em
-   `127.0.0.1:<porta de callback>` e abre o login no navegador. A URL de
-   login não vai para o log.
+   `127.0.0.1:<porta de callback>` e abre o login no navegador. A porta é
+   ocupada antes de abrir o navegador: se outro programa já a estiver
+   usando, a conexão falha em vez de entregar o token a ele. A URL de login
+   não vai para o log.
 2. Depois do login, o helper root carrega o túnel no strongSwan via VICI. A
    PSK e o token SAML chegam a ele por stdin, nunca pela linha de comando.
 3. O helper confere se todas as redes foram aceitas e se as rotas usam o IP
@@ -233,24 +267,45 @@ VPN, a conexão é encerrada. `0.0.0.0/0` não é aceito.
 
 ## Privilégios e segurança
 
-Os clientes de VPN precisam de root, e o app roda sem terminal: um `sudo`
-pedindo senha travaria em silêncio. Os plugins tentam, nesta ordem:
+Os clientes de VPN precisam de root, e o app roda sem terminal. Por isso o
+app nunca chama `openvpn`, `openfortivpn` ou `kill` com `sudo` diretamente:
+liberar esses programas sem senha daria root a qualquer processo da sua
+conta (por exemplo, `openvpn --up /bin/sh` ou `pppd-plugin`). Em vez disso,
+os plugins chamam dois helpers root:
 
-1. `sudo -n`, que funciona sem senha se houver uma regra `NOPASSWD` (passos
-   3 e 4 da [instalação](#instalação));
-2. `sudo -A`, se a variável `SUDO_ASKPASS` apontar para um programa gráfico
-   de senha (ex.: `ssh-askpass`). Assim a senha é pedida a cada conexão, sem
-   regra `NOPASSWD`.
+| Helper | Usado por | Faz |
+|---|---|---|
+| `vpn-process-helper.py` | OpenVPN, FortiClient SSL, FortiClient SSL + SAML | Filtra a configuração, inicia o cliente e o encerra |
+| `ipsec-vici-helper.py` | FortiClient IPsec + SAML | Carrega e remove o túnel no strongSwan via VICI |
 
-Se nenhum dos dois funcionar, o plugin falha com uma mensagem explicando o
-que configurar.
+Os dois:
+- ficam em `/usr/local/libexec/ultimatevpngui/`, como root (o usuário não
+  consegue alterá-los), e não importam nada do diretório do projeto;
+- validam tudo o que recebem; segredos (PSK, token SAML, configuração)
+  chegam por stdin, nunca pela linha de comando;
+- só mexem no que pertence a quem chamou o `sudo` (`SUDO_UID`): um usuário
+  não encerra as VPNs de outro.
 
-O helper do IPsec roda como root, então ele:
-- fica instalado fora do diretório do usuário, como root (o usuário não
-  consegue alterá-lo);
-- valida de novo tudo o que recebe e só aceita algoritmos conhecidos;
-- só cria e remove conexões e segredos com o prefixo `uvpn-`, sem mexer em
-  outras VPNs IPsec da máquina.
+Além disso, o `vpn-process-helper.py`:
+- usa só os binários do sistema (`/usr/sbin/openvpn`,
+  `/usr/bin/openfortivpn` ou as versões em `/usr/local`), que precisam
+  pertencer ao root;
+- grava a configuração filtrada e as cópias dos certificados em
+  `/run/ultimatevpngui/<uid>/`, legíveis só pelo root, e as apaga ao
+  desconectar;
+- abre o log com as permissões do usuário, então um link simbólico no lugar
+  do log não faz o root gravar em arquivos do sistema;
+- antes de encerrar um cliente, confere que o PID ainda é aquele cliente
+  (executável e linha de comando), para não matar outro processo que tenha
+  herdado o mesmo PID.
+
+O `ipsec-vici-helper.py` só cria e remove conexões e segredos com o prefixo
+`uvpn-<uid>-`, sem mexer em outras VPNs IPsec da máquina.
+
+**Sem regra `NOPASSWD`.** Se preferir digitar a senha a cada conexão, não
+instale a regra do sudoers e defina `SUDO_ASKPASS` com um programa gráfico de
+senha (ex.: `ssh-askpass`). Os plugins usam `sudo -A` nesse caso, ainda
+chamando só os helpers.
 
 Os perfis podem conter senhas e PSKs e são gravados com permissão `0600`.
 
@@ -260,8 +315,10 @@ Cada plugin guarda log e estado separados por perfil:
 
 - Log: `~/.local/share/ultimatevpngui/<plugin>/<perfil>.log`
   (`$XDG_DATA_HOME`)
-- PID e estado: `~/.local/state/ultimatevpngui/<plugin>/`
+- Estado do IPsec: `~/.local/state/ultimatevpngui/forti-ipsec/`
   (`$XDG_STATE_HOME`)
+- PID e configuração filtrada do OpenVPN/openfortivpn:
+  `/run/ultimatevpngui/<uid>/` (do root; apagados ao desconectar)
 
 Os logs aparecem na aba **Logs** da janela.
 
@@ -274,6 +331,7 @@ ultimatevpngui/                  pacote Python
   tray.py                        ícone da bandeja (AppIndicator)
   gui.py                         janela principal (GTK 3)
   dialogs.py                     formulários OpenVPN / FortiClient SSL
+  browsers.py                    navegadores permitidos para o login SAML
   dialogs_ipsec.py               formulário IPsec no estilo do FortiClient
   kinds.py                       tipos de VPN: perfil <-> formulário
   ipsec.py                       modelo do perfil IPsec + autenticação SAML
@@ -285,8 +343,9 @@ scripts/                         plugins (um executável por tipo de VPN)
   openfortivpn.sh
   openvpn.sh
   forti-ipsec.py
+libexec/vpn-process-helper.py    helper root do openvpn/openfortivpn
 libexec/ipsec-vici-helper.py     helper root do IPsec (strongSwan/VICI)
-install/install-ipsec-helper.sh  instala o helper e a regra do sudoers
+install/install-helpers.sh       instala os helpers e a regra do sudoers
 vendor/                          biblioteca Python VICI (conferida por SHA256)
 icons/                           ícones da bandeja
 conf/                            modelos de perfil (editor de texto)
@@ -328,7 +387,10 @@ Para adicionar um tipo novo:
 1. Crie `scripts/<tipo>.sh` (use `scripts/openvpn.sh` como modelo) e rode
    `chmod +x` nele.
 2. (Opcional) Crie `conf/template-<tipo>.conf` com um modelo de perfil.
-3. Reinicie o app ou use **Arquivo → Recarregar perfis**. O tipo novo
+3. Se o cliente da VPN precisar de root, **não** libere o binário dele no
+   sudoers: crie um helper em `libexec/` que valide a configuração, como o
+   `vpn-process-helper.py`, e libere só o helper.
+4. Reinicie o app ou use **Arquivo → Recarregar perfis**. O tipo novo
    aparece em **Adicionar → Outro plugin (editor de texto)**.
 
 ## Créditos

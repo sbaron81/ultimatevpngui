@@ -15,15 +15,22 @@
 # test_ip = 10.8.0.1   (opcional; um ou mais IPs para o botão "Testar
 #                        conectividade" da GUI — pode repetir a linha ou
 #                        usar uma lista separada por vírgula)
+#
+# O openvpn roda como root pelo helper
+# /usr/local/libexec/ultimatevpngui/vpn-process-helper.py (sudo NOPASSWD,
+# instalado por install/install-helpers.sh). O helper recusa diretivas que
+# executam programas ou carregam bibliotecas (up, down, plugin,
+# script-security...), então um .ovpn de terceiros não ganha root.
 set -euo pipefail
 
-OPENVPN_BIN="${OPENVPN_BIN:-/usr/sbin/openvpn}"
+HELPER=/usr/local/libexec/ultimatevpngui/vpn-process-helper.py
+KIND=openvpn
 
 ACTION="${1:-}"
 CONF_PATH="${2:-}"
 
 if [[ -z "$ACTION" || -z "$CONF_PATH" ]]; then
-  echo "Uso: $0 {connect|disconnect|status} <arquivo.conf>" >&2
+  echo "Uso: $0 {connect|disconnect|status|routes} <arquivo.conf>" >&2
   exit 3
 fi
 [[ -f "$CONF_PATH" ]] || { echo "ERRO: conf não encontrado: $CONF_PATH" >&2; exit 3; }
@@ -33,75 +40,79 @@ PLUGIN_NAME="$(basename "$0" .sh)"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ultimatevpngui/${PLUGIN_NAME}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ultimatevpngui/${PLUGIN_NAME}"
-mkdir -p "$STATE_DIR" "$DATA_DIR"
-
-PID_FILE="${STATE_DIR}/${PROFILE}.pid"
+mkdir -p "$DATA_DIR"
 LOG_FILE="${DATA_DIR}/${PROFILE}.log"
 
-# O .conf do perfil também carrega chaves só do ultimatevpngui (type,
-# test_ip/test_ips), que o parser estrito do OpenVPN não reconhece e trata
-# como erro fatal. Por isso geramos uma cópia sem essas chaves e passamos
-# ELA para o binário real.
-CLEAN_CONF="${STATE_DIR}/${PROFILE}.real.conf"
+# Versões antigas deixavam uma cópia legível do perfil e o PID aqui.
+rm -f "${STATE_DIR}/${PROFILE}.real.conf" "${STATE_DIR}/${PROFILE}.pid" 2>/dev/null || true
 
-write_clean_conf() {
-  grep -Ev '^[[:space:]]*(type|test_ips?)[[:space:]]*=' "$CONF_PATH" > "$CLEAN_CONF"
+# Identificador do perfil para o helper: slug + hash do nome.
+profile_id() {
+  local slug hash
+  slug="$(printf '%s' "$PROFILE" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-30)"
+  hash="$(printf '%s' "$PROFILE" | sha256sum | cut -c1-8)"
+  echo "${slug:-perfil}-${hash}"
 }
+ID="$(profile_id)"
+RUN_DIR="/run/ultimatevpngui/${UID}"
+PID_FILE="${RUN_DIR}/${KIND}-${ID}.pid"
+REAL_CONF="${RUN_DIR}/${KIND}-${ID}.conf"
 
-run_privileged() {
-  if sudo -n -l -- "$1" >/dev/null 2>&1; then
-    sudo -n "$@"
-  elif [[ -n "${SUDO_ASKPASS:-}" ]]; then
-    sudo -A "$@"
-  else
-    echo "ERRO: sudo requer senha para '$1' e nenhum SUDO_ASKPASS está configurado." >&2
-    echo "Configure NOPASSWD para $1 no sudoers, ou defina SUDO_ASKPASS." >&2
+# Roda o helper como root: tenta sudo -n (regra NOPASSWD); se o sudo pedir
+# senha e houver SUDO_ASKPASS, tenta sudo -A. A configuração (stdin) é lida
+# antes, para poder ser reenviada na segunda tentativa. Não dá para testar
+# antes com "sudo -n -l": ele responde "liberado" também quando o comando
+# só é permitido com senha.
+SUDO_NEEDS_AUTH='password|authentication is required|terminal is required'
+run_helper() {
+  local input="" out rc=0
+  if [[ ! -x "$HELPER" ]]; then
+    echo "Helper não instalado em $HELPER. Rode: sudo ./install/install-helpers.sh" >&2
     return 1
   fi
+  [[ "$1" == up ]] && input="$(cat)"
+  out="$(printf '%s\n' "$input" | sudo -n "$HELPER" "$@" 2>&1)" || rc=$?
+  if (( rc != 0 )) && grep -qiE "$SUDO_NEEDS_AUTH" <<<"$out" && [[ -n "${SUDO_ASKPASS:-}" ]]; then
+    rc=0
+    out="$(printf '%s\n' "$input" | sudo -A "$HELPER" "$@" 2>&1)" || rc=$?
+  fi
+  if (( rc != 0 )) && grep -qiE "$SUDO_NEEDS_AUTH" <<<"$out"; then
+    out="ERRO: sudo pede senha para $HELPER. Rode: sudo ./install/install-helpers.sh"
+  fi
+  if (( rc == 0 )); then echo "$out"; else echo "$out" >&2; fi
+  return "$rc"
+}
+
+# PID do openvpn deste perfil, conferindo a linha de comando (o PID pode
+# ter sido reaproveitado por outro processo).
+running_pid() {
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  tr '\0' '\n' <"/proc/${pid}/cmdline" 2>/dev/null | grep -qxF -- "$REAL_CONF" || return 1
+  echo "$pid"
 }
 
 do_connect() {
-  if [[ -s "$PID_FILE" ]] && ps -p "$(cat "$PID_FILE")" >/dev/null 2>&1; then
-    echo "Já em execução (PID $(cat "$PID_FILE"))"
+  local pid
+  if pid="$(running_pid)"; then
+    echo "Já em execução (PID ${pid})"
     return 0
   fi
-  rm -f "$PID_FILE"
-  write_clean_conf
-
-  # --daemon + --writepid: o próprio openvpn sobe em background e grava o PID.
-  run_privileged "$OPENVPN_BIN" --config "$CLEAN_CONF" --daemon \
-    --writepid "$PID_FILE" --log "$LOG_FILE"
-
-  sleep 2
-  if [[ -s "$PID_FILE" ]]; then
-    echo "Conectando (PID $(cat "$PID_FILE"))"
-  else
-    echo "Não foi possível confirmar o início da VPN. Veja o log: $LOG_FILE" >&2
-    return 1
-  fi
+  # Só as chaves do ultimatevpngui saem aqui; o helper valida o resto.
+  grep -Ev '^[[:space:]]*(type|test_ips?)[[:space:]]*=' "$CONF_PATH" \
+    | run_helper up "$KIND" "$ID" --log "$LOG_FILE"
 }
 
 do_disconnect() {
-  if [[ -s "$PID_FILE" ]]; then
-    local pid
-    pid="$(cat "$PID_FILE")"
-    if ps -p "$pid" >/dev/null 2>&1; then
-      run_privileged kill "$pid" || true
-      sleep 1
-    fi
-  fi
-  rm -f "$PID_FILE"
-  echo "Desconectada"
+  run_helper down "$KIND" "$ID"
 }
 
 do_status() {
-  if [[ -s "$PID_FILE" ]]; then
-    local pid
-    pid="$(cat "$PID_FILE")"
-    if ps -p "$pid" >/dev/null 2>&1; then
-      echo "CONNECTED ${pid}"
-      return 0
-    fi
+  local pid
+  if pid="$(running_pid)"; then
+    echo "CONNECTED ${pid}"
+    return 0
   fi
   echo "DISCONNECTED"
   return 1
@@ -111,7 +122,7 @@ do_routes() {
   # Usa o "dev" declarado no .conf (ex.: "dev tun0" ou "dev tun") para
   # filtrar as rotas da interface; sem essa chave, mostra qualquer tun/tap.
   local dev_prefix out
-  dev_prefix="$(grep -E '^\s*dev\s+' "$CONF_PATH" | head -n1 | awk '{print $2}')"
+  dev_prefix="$(grep -E '^\s*dev\s+' "$CONF_PATH" | head -n1 | awk '{print $2}' | tr -cd 'A-Za-z0-9_.-')"
   [[ -z "$dev_prefix" ]] && dev_prefix="(tun|tap)"
   out="$(ip route show 2>/dev/null | grep -E "dev ${dev_prefix}[0-9]*\b" || true)"
   if [[ -z "$out" ]]; then

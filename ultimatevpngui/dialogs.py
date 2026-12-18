@@ -12,6 +12,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Pango
 
 from . import kinds
+from .browsers import BROWSERS
 from .kinds import VpnKind
 from .manager import VpnManager
 from .profiles import Profile
@@ -24,10 +25,18 @@ KIND_ICONS = {
     kinds.GENERIC.id: ("network-workgroup", "network-wired"),
 }
 
-BROWSERS = (
-    "xdg-open", "firefox", "google-chrome", "chromium", "chromium-browser",
-    "brave-browser", "microsoft-edge", "opera", "vivaldi",
-)
+
+
+def browser_combo(value: str) -> Gtk.ComboBoxText:
+    """Lista fechada de navegadores (ver browsers.py); um valor fora da
+    lista vira xdg-open."""
+    combo = Gtk.ComboBoxText()
+    options = [b for b in BROWSERS if b == "xdg-open" or b == value or shutil.which(b)]
+    for b in options:
+        combo.append(b, "xdg-open (navegador padrão)" if b == "xdg-open" else b)
+    combo.set_active_id(value if value in options else "xdg-open")
+    combo.set_hexpand(True)
+    return combo
 
 
 def pick_icon(*names: str) -> str:
@@ -287,16 +296,7 @@ class ProfileDialog(Gtk.Dialog):
             sw.set_halign(Gtk.Align.START)
             return sw
         if field.widget == "browser":
-            combo = Gtk.ComboBoxText.new_with_entry()
-            options = [b for b in BROWSERS if b == "xdg-open" or shutil.which(b)]
-            if value and value not in options:
-                options.append(value)
-            for b in options:
-                combo.append_text(b)
-            combo.get_child().set_text(value)
-            combo.get_child().set_placeholder_text("xdg-open (navegador padrão)")
-            combo.set_hexpand(True)
-            return combo
+            return browser_combo(value)
         if field.widget == "ovpn":
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -365,7 +365,7 @@ class ProfileDialog(Gtk.Dialog):
             elif field.widget == "switch":
                 values[field.key] = "1" if w.get_active() else "0"
             elif field.widget == "browser":
-                values[field.key] = w.get_child().get_text().strip()
+                values[field.key] = w.get_active_id() or "xdg-open"
             elif field.widget == "ovpn":
                 values[field.key] = self._buffer_text(self.text_config)
             elif field.widget == "password":

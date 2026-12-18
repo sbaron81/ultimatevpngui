@@ -2,7 +2,6 @@
 Conexão de VPN" do FortiClient oficial."""
 from __future__ import annotations
 
-import shutil
 from typing import Optional
 
 import gi
@@ -11,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 
 from . import ipsec
-from .dialogs import BROWSERS, validate_profile_name
+from .dialogs import browser_combo, validate_profile_name
 from .kinds import VpnKind
 from .manager import VpnManager
 
@@ -156,7 +155,7 @@ class IpsecProfileDialog(Gtk.Dialog):
         self.mode = mode
         self._extras = extras
         v = dict(ipsec.DEFAULTS, **(values or {}))
-        self._hidden = {"helper": v.get("helper", ""), "ike_version": "2"}
+        self._hidden = {"ike_version": "2"}
 
         self.set_default_size(720, 760)
         self.add_button("Cancelar", Gtk.ResponseType.CANCEL)
@@ -239,14 +238,8 @@ class IpsecProfileDialog(Gtk.Dialog):
         chk_ext = _unsupported(
             _check("Use o navegador externo como agente de usuário para autenticação de usuário saml", True),
             "No Linux o login SAML é sempre feito no navegador externo.")
-        self.combo_browser = Gtk.ComboBoxText.new_with_entry()
-        options = [b for b in BROWSERS if b == "xdg-open" or shutil.which(b)]
-        if v["browser"] and v["browser"] not in options:
-            options.append(v["browser"])
-        for b in options:
-            self.combo_browser.append_text(b)
-        self.combo_browser.get_child().set_text(v["browser"])
-        self.combo_browser.get_child().set_placeholder_text("xdg-open (navegador padrão)")
+        self.combo_browser = browser_combo(v["browser"])
+        self.combo_browser.set_hexpand(False)
         sso_grid = Gtk.Grid(column_spacing=10, row_spacing=6)
         sso_grid.set_margin_start(26)
         sso_grid.attach(Gtk.Label(label="Porta customizada", xalign=0), 0, 0, 1, 1)
@@ -482,7 +475,7 @@ class IpsecProfileDialog(Gtk.Dialog):
             "sso": b(self.chk_sso),
             "saml_port": str(self.spin_saml.get_value_as_int()),
             "callback_port": str(self.spin_callback.get_value_as_int()),
-            "browser": self.combo_browser.get_child().get_text().strip(),
+            "browser": self.combo_browser.get_active_id() or "xdg-open",
             "username": self.entry_user.get_text().strip() if not self.chk_sso.get_active() else "",
             "password": self.entry_pass.get_text() if not self.chk_sso.get_active() else "",
             "remote_networks": ", ".join(ipsec.split_list(nets)),
@@ -505,7 +498,6 @@ class IpsecProfileDialog(Gtk.Dialog):
             "pfs": b(self.chk_pfs),
             "p2_dh": self.combo_p2_dh.get_active_id() or "21",
             "ca_file": self.entry_ca.get_text().strip(),
-            "helper": self._hidden["helper"],
             "test_ip": self.entry_test.get_text().strip(),
         }
 

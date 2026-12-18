@@ -27,23 +27,25 @@
 #                                a linha ou usar uma lista separada por vírgula)
 #   host = ...
 #   port = ...
+#
+# O openfortivpn roda como root pelo helper
+# /usr/local/libexec/ultimatevpngui/vpn-process-helper.py (sudo NOPASSWD,
+# instalado por install/install-helpers.sh), que aceita só as chaves
+# conhecidas do openfortivpn e recusa pppd-plugin, pppd-log etc.
 set -euo pipefail
 
-# Binário: $OPENFORTIVPN_BIN, senão /usr/local/bin (compilado localmente),
-# senão o do PATH (pacote da distribuição, /usr/bin/openfortivpn).
-if [[ -n "${OPENFORTIVPN_BIN:-}" ]]; then
-  OPENFORTI="$OPENFORTIVPN_BIN"
-elif [[ -x /usr/local/bin/openfortivpn ]]; then
-  OPENFORTI=/usr/local/bin/openfortivpn
-else
-  OPENFORTI="$(command -v openfortivpn || echo /usr/bin/openfortivpn)"
-fi
+HELPER=/usr/local/libexec/ultimatevpngui/vpn-process-helper.py
+KIND=openfortivpn
+# Navegadores que o plugin aceita abrir (a chave browser do perfil não pode
+# apontar para um programa qualquer).
+BROWSERS=(xdg-open firefox firefox-esr google-chrome google-chrome-stable chromium
+          chromium-browser brave-browser microsoft-edge opera vivaldi)
 
 ACTION="${1:-}"
 CONF_PATH="${2:-}"
 
 if [[ -z "$ACTION" || -z "$CONF_PATH" ]]; then
-  echo "Uso: $0 {connect|disconnect|status} <arquivo.conf>" >&2
+  echo "Uso: $0 {connect|disconnect|status|routes} <arquivo.conf>" >&2
   exit 3
 fi
 [[ -f "$CONF_PATH" ]] || { echo "ERRO: conf não encontrado: $CONF_PATH" >&2; exit 3; }
@@ -53,114 +55,107 @@ PLUGIN_NAME="$(basename "$0" .sh)"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ultimatevpngui/${PLUGIN_NAME}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ultimatevpngui/${PLUGIN_NAME}"
-mkdir -p "$STATE_DIR" "$DATA_DIR"
-
-PID_FILE="${STATE_DIR}/${PROFILE}.pid"
+mkdir -p "$DATA_DIR"
 LOG_FILE="${DATA_DIR}/${PROFILE}.log"
 
-# O .conf do perfil também carrega chaves só do ultimatevpngui (type,
-# saml, browser, test_ip/test_ips). O openfortivpn tem parser estrito: uma chave
-# desconhecida gera "Bad key" e aborta o parsing do restante do arquivo
-# (perdendo host/port). Por isso geramos uma cópia sem essas chaves e
-# passamos ELA para o binário real.
-CLEAN_CONF="${STATE_DIR}/${PROFILE}.real.conf"
+# Versões antigas deixavam uma cópia legível do perfil (com a senha) e o
+# PID aqui.
+rm -f "${STATE_DIR}/${PROFILE}.real.conf" "${STATE_DIR}/${PROFILE}.pid" 2>/dev/null || true
 
-write_clean_conf() {
-  grep -Ev '^[[:space:]]*(type|saml|browser|test_ips?)[[:space:]]*=' "$CONF_PATH" > "$CLEAN_CONF"
+# Identificador do perfil para o helper: slug + hash do nome.
+profile_id() {
+  local slug hash
+  slug="$(printf '%s' "$PROFILE" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-30)"
+  hash="$(printf '%s' "$PROFILE" | sha256sum | cut -c1-8)"
+  echo "${slug:-perfil}-${hash}"
+}
+ID="$(profile_id)"
+RUN_DIR="/run/ultimatevpngui/${UID}"
+PID_FILE="${RUN_DIR}/${KIND}-${ID}.pid"
+REAL_CONF="${RUN_DIR}/${KIND}-${ID}.conf"
+
+conf_value() {
+  grep -E "^[[:space:]]*$1[[:space:]]*=" "$CONF_PATH" | head -n1 | cut -d'=' -f2- | xargs || true
 }
 
-SAML="$(grep -E '^[[:space:]]*saml[[:space:]]*=' "$CONF_PATH" | head -n1 | cut -d'=' -f2- | xargs || true)"
+SAML="$(conf_value saml)"
 case "${SAML,,}" in
-  0|no|false|off) SAML=0; EXTRA_ARGS=() ;;
-  *)              SAML=1; EXTRA_ARGS=(--saml-login) ;;
+  0|no|false|off) SAML=0 ;;
+  *)              SAML=1 ;;
 esac
 
-# Executa um comando com privilégio sem travar esperando senha em terminal:
-#  1) tenta sudo -n (requer NOPASSWD configurado no sudoers para o comando
-#     específico — testado com `sudo -n -l`, não com `sudo -n true`, pois
-#     o sudoers pode liberar só binários pontuais em vez de ALL)
-#  2) se houver SUDO_ASKPASS configurado, usa sudo -A (prompt gráfico)
-run_privileged() {
-  if sudo -n -l -- "$1" >/dev/null 2>&1; then
-    sudo -n "$@"
-  elif [[ -n "${SUDO_ASKPASS:-}" ]]; then
-    sudo -A "$@"
-  else
-    echo "ERRO: sudo requer senha para '$1' e nenhum SUDO_ASKPASS está configurado." >&2
-    echo "Configure NOPASSWD para $1 no sudoers, ou defina SUDO_ASKPASS." >&2
+# Roda o helper como root: tenta sudo -n (regra NOPASSWD); se o sudo pedir
+# senha e houver SUDO_ASKPASS, tenta sudo -A. A configuração (stdin) é lida
+# antes, para poder ser reenviada na segunda tentativa. Não dá para testar
+# antes com "sudo -n -l": ele responde "liberado" também quando o comando
+# só é permitido com senha.
+SUDO_NEEDS_AUTH='password|authentication is required|terminal is required'
+run_helper() {
+  local input="" out rc=0
+  if [[ ! -x "$HELPER" ]]; then
+    echo "Helper não instalado em $HELPER. Rode: sudo ./install/install-helpers.sh" >&2
     return 1
   fi
+  [[ "$1" == up ]] && input="$(cat)"
+  out="$(printf '%s\n' "$input" | sudo -n "$HELPER" "$@" 2>&1)" || rc=$?
+  if (( rc != 0 )) && grep -qiE "$SUDO_NEEDS_AUTH" <<<"$out" && [[ -n "${SUDO_ASKPASS:-}" ]]; then
+    rc=0
+    out="$(printf '%s\n' "$input" | sudo -A "$HELPER" "$@" 2>&1)" || rc=$?
+  fi
+  if (( rc != 0 )) && grep -qiE "$SUDO_NEEDS_AUTH" <<<"$out"; then
+    out="ERRO: sudo pede senha para $HELPER. Rode: sudo ./install/install-helpers.sh"
+  fi
+  if (( rc == 0 )); then echo "$out"; else echo "$out" >&2; fi
+  return "$rc"
 }
 
-pids_for_conf() {
-  pgrep -f -- "${OPENFORTI} -c ${CLEAN_CONF}" 2>/dev/null || true
+# PID do openfortivpn deste perfil, conferindo a linha de comando (o PID
+# pode ter sido reaproveitado por outro processo).
+running_pid() {
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  tr '\0' '\n' <"/proc/${pid}/cmdline" 2>/dev/null | grep -qxF -- "$REAL_CONF" || return 1
+  echo "$pid"
 }
 
 open_saml_in_browser() {
-  local browser host port url
+  local browser host port url b allowed=0
   browser="$(grep -E '^\s*#?\s*browser\s*=' "$CONF_PATH" | head -n1 | cut -d'=' -f2- | xargs || true)"
-  host="$(grep -E '^\s*host\s*=' "$CONF_PATH" | head -n1 | cut -d'=' -f2- | xargs || true)"
-  port="$(grep -E '^\s*port\s*=' "$CONF_PATH" | head -n1 | cut -d'=' -f2- | xargs || true)"
-  if [[ -n "$browser" && -n "$host" && -n "$port" ]]; then
-    url="https://${host}:${port}/remote/saml/start?redirect=1"
-    ("$browser" "$url" >/dev/null 2>&1 &) || true
+  host="$(conf_value host)"
+  port="$(conf_value port)"
+  [[ -n "$browser" && -n "$host" && -n "$port" ]] || return 0
+  for b in "${BROWSERS[@]}"; do [[ "$browser" == "$b" ]] && allowed=1; done
+  if (( ! allowed )); then
+    echo "[ultimatevpngui] Navegador '$browser' não está na lista permitida; usando xdg-open." >>"$LOG_FILE"
+    browser=xdg-open
   fi
+  url="https://${host}:${port}/remote/saml/start?redirect=1"
+  ("$browser" "$url" >/dev/null 2>&1 &) || true
 }
 
 do_connect() {
-  local existing
-  existing="$(pids_for_conf | tail -n1)"
-  if [[ -n "$existing" ]]; then
-    echo "$existing" > "$PID_FILE"
-    echo "Já em execução (PID ${existing})"
+  local pid args=(up "$KIND" "$ID" --log "$LOG_FILE")
+  if pid="$(running_pid)"; then
+    echo "Já em execução (PID ${pid})"
     return 0
   fi
-
-  write_clean_conf
-  run_privileged "$OPENFORTI" -c "$CLEAN_CONF" "${EXTRA_ARGS[@]}" >>"$LOG_FILE" 2>&1 &
-  disown || true
-
-  sleep 2
-  local real_pid
-  real_pid="$(pids_for_conf | tail -n1)"
-  if [[ -z "$real_pid" ]]; then
-    echo "Não foi possível confirmar o início da VPN. Veja o log: $LOG_FILE" >&2
-    return 1
-  fi
-  echo "$real_pid" > "$PID_FILE"
+  [[ "$SAML" == 1 ]] && args+=(--saml)
+  # Só as chaves do ultimatevpngui saem aqui; o helper valida o resto.
+  grep -Ev '^[[:space:]]*(type|saml|browser|test_ips?)[[:space:]]*=' "$CONF_PATH" \
+    | run_helper "${args[@]}"
   [[ "$SAML" == 1 ]] && open_saml_in_browser
-  echo "Conectando (PID ${real_pid})"
+  return 0
 }
 
 do_disconnect() {
-  local pid
-  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-  if [[ -n "$pid" ]] && ps -p "$pid" >/dev/null 2>&1; then
-    run_privileged kill "$pid" || true
-    sleep 1
-  fi
-  run_privileged pkill -f -- "${OPENFORTI} -c ${CLEAN_CONF}" || true
-  rm -f "$PID_FILE"
-
-  if [[ -n "$(pids_for_conf)" ]]; then
-    echo "Processo ainda ativo; verifique permissões de sudo." >&2
-    return 1
-  fi
-  echo "Desconectada"
+  run_helper down "$KIND" "$ID"
 }
 
 do_status() {
   local pid
-  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-  if [[ -n "$pid" ]] && ps -p "$pid" >/dev/null 2>&1; then
+  if pid="$(running_pid)"; then
     echo "CONNECTED ${pid}"
-    return 0
-  fi
-  local found
-  found="$(pids_for_conf | tail -n1)"
-  if [[ -n "$found" ]]; then
-    echo "$found" > "$PID_FILE"
-    echo "CONNECTED ${found}"
     return 0
   fi
   echo "DISCONNECTED"

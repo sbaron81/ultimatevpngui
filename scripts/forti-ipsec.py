@@ -14,13 +14,14 @@ Divisão de privilégios:
     roda como o usuário, num processo em background ("worker");
   * só a carga do túnel no strongSwan roda como root, pelo helper
     /usr/local/libexec/ultimatevpngui/ipsec-vici-helper.py (sudo NOPASSWD,
-    instalado por install/install-ipsec-helper.sh). PSK e token SAML vão
+    instalado por install/install-helpers.sh). PSK e token SAML vão
     para o helper por stdin.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -33,11 +34,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from ultimatevpngui import ipsec  # noqa: E402
+from ultimatevpngui.browsers import BROWSERS  # noqa: E402
 
 PLUGIN_NAME = Path(__file__).stem
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 STRONGSWAN_TABLE = os.environ.get("STRONGSWAN_ROUTE_TABLE", "220")
+# Mensagens do sudo (e do sudo-rs) quando a regra NOPASSWD não cobre o comando.
+SUDO_NEEDS_AUTH = re.compile(r"password|authentication is required|terminal is required", re.I)
 
 
 class Ctx:
@@ -54,7 +58,8 @@ class Ctx:
         self.url_file = state_dir / f"{self.profile}.saml-url"
         self.values = ipsec.parse_profile(conf_path.read_text(encoding="utf-8", errors="ignore"))
         self.conn = ipsec.connection_name(self.profile)
-        self.helper = self.values.get("helper") or ipsec.DEFAULT_HELPER
+        # Caminho fixo: o perfil não escolhe qual programa roda via sudo.
+        self.helper = ipsec.DEFAULT_HELPER
 
     def log(self, msg: str) -> None:
         with open(self.log_file, "a", encoding="utf-8") as f:
@@ -76,13 +81,13 @@ class Ctx:
         if not Path(self.helper).exists():
             raise FileNotFoundError(
                 f"Helper IPsec não instalado em {self.helper}. "
-                "Rode: sudo ./install/install-ipsec-helper.sh")
+                "Rode: sudo ./install/install-helpers.sh")
         cmd = ["sudo", "-n", self.helper, *args]
         r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
-        if r.returncode != 0 and "password" in r.stderr.lower() and interactive and os.environ.get("SUDO_ASKPASS"):
+        if r.returncode != 0 and SUDO_NEEDS_AUTH.search(r.stderr) and interactive and os.environ.get("SUDO_ASKPASS"):
             cmd[1] = "-A"
             r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
-        if r.returncode != 0 and "password" in r.stderr.lower():
+        if r.returncode != 0 and SUDO_NEEDS_AUTH.search(r.stderr):
             raise PermissionError(
                 f"sudo pede senha para o helper. Libere-o no sudoers: "
                 f"{os.environ.get('USER', 'usuario')} ALL=(root) NOPASSWD: {self.helper}")
@@ -100,6 +105,9 @@ class Ctx:
 
 def open_url(ctx: Ctx, url: str) -> None:
     browser = ctx.values.get("browser") or "xdg-open"
+    if browser not in BROWSERS:
+        ctx.log(f"Navegador '{browser}' não está na lista permitida; usando xdg-open.")
+        browser = "xdg-open"
     if shutil.which(browser):
         subprocess.Popen([browser, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
@@ -166,7 +174,7 @@ def do_connect(ctx: Ctx) -> int:
         print("Configuração inválida: " + " ".join(errors), file=sys.stderr)
         return 1
     if not Path(ctx.helper).exists():
-        print(f"Helper IPsec não instalado ({ctx.helper}). Rode: sudo ./install/install-ipsec-helper.sh",
+        print(f"Helper IPsec não instalado ({ctx.helper}). Rode: sudo ./install/install-helpers.sh",
               file=sys.stderr)
         return 1
     ctx.up_marker.unlink(missing_ok=True)

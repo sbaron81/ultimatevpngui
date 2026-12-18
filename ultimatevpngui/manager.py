@@ -39,7 +39,13 @@ class PingResult:
     detail: str
 
 
+# IP ou nome de host; nunca começa com "-" (seria lido como opção do ping).
+_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.:-]{0,252})")
+
+
 def _ping_once(ip: str, timeout: int = PING_TIMEOUT_SECONDS) -> PingResult:
+    if not _HOST_RE.fullmatch(ip):
+        return PingResult(ip, False, "Endereço inválido.")
     try:
         r = subprocess.run(
             ["ping", "-c", "1", "-W", str(timeout), ip],

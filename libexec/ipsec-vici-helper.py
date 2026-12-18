@@ -2,11 +2,14 @@
 """Helper root do UltimateVPNGUI para túneis IPsec/IKEv2 via strongSwan (VICI).
 
 Instalado em /usr/local/libexec/ultimatevpngui/ (root:root, 0755) por
-install/install-ipsec-helper.sh e liberado no sudoers com NOPASSWD. Por
+install/install-helpers.sh e liberado no sudoers com NOPASSWD. Por
 rodar como root, ele:
 
   * é autocontido (não importa nada do diretório do usuário);
-  * só opera conexões e segredos com o prefixo "uvpn-";
+  * só opera conexões e segredos com o prefixo "uvpn-<uid>-", onde <uid> é
+    o usuário que chamou o sudo (um usuário não mexe nas VPNs de outro);
+  * recusa algoritmos fracos e redes amplas demais (menos que /8), que
+    permitiriam desviar todo o tráfego para outro gateway;
   * valida estritamente todo o pedido recebido;
   * recebe segredos (PSK, token SAML) apenas por stdin, nunca por argv.
 
@@ -21,6 +24,7 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import socket
 import subprocess
@@ -35,14 +39,17 @@ SOCKETS = (Path("/run/charon.vici"), Path("/var/run/charon.vici"))
 SERVICES = ("strongswan-starter.service", "strongswan.service")
 LOCK_DIR = Path("/run")
 
-NAME_RE = re.compile(r"uvpn-[a-z0-9-]{1,48}")
+NAME_RE = re.compile(r"uvpn-(\d{1,10})-[a-z0-9-]{1,40}")
+MIN_PREFIX = 8
+RESERVED = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")]
 HOST_RE = re.compile(r"[A-Za-z0-9.-]{1,253}")
 ID_RE = re.compile(r"[\w.@:-]{1,64}")
+# Sem 3DES, MD5 e DH 1/2 (modp768/modp1024), considerados quebrados.
 ALGOS = {
-    "aes128", "aes192", "aes256", "aes128gcm16", "aes256gcm16", "3des",
-    "sha1", "sha256", "sha384", "sha512", "md5",
-    "prfsha1", "prfsha256", "prfsha384", "prfsha512", "prfmd5",
-    "modp768", "modp1024", "modp1536", "modp2048", "modp3072", "modp4096",
+    "aes128", "aes192", "aes256", "aes128gcm16", "aes256gcm16",
+    "sha1", "sha256", "sha384", "sha512",
+    "prfsha1", "prfsha256", "prfsha384", "prfsha512",
+    "modp1536", "modp2048", "modp3072", "modp4096",
     "modp6144", "modp8192", "ecp256", "ecp384", "ecp521",
 }
 
@@ -89,8 +96,12 @@ def open_session(vici, start: bool):
 
 
 def check_name(name: str) -> str:
-    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+    m = NAME_RE.fullmatch(name) if isinstance(name, str) else None
+    if not m:
         raise Invalid("Nome de conexão inválido")
+    caller = os.environ.get("SUDO_UID")
+    if caller is not None and m.group(1) != caller:
+        raise Invalid("A conexão pertence a outro usuário")
     return name
 
 
@@ -125,8 +136,10 @@ def validate(req) -> dict:
     remote_ts = []
     for n in nets:
         net = ipaddress.ip_network(n, strict=False)
-        if net.version != 4 or net.prefixlen == 0:
-            raise Invalid("Redes remotas devem ser IPv4 específicas")
+        if net.version != 4 or net.prefixlen < MIN_PREFIX:
+            raise Invalid(f"Redes remotas devem ser IPv4 com prefixo /{MIN_PREFIX} ou maior")
+        if any(net.overlaps(r) for r in RESERVED):
+            raise Invalid("Rede remota sobrepõe loopback, link-local ou multicast")
         remote_ts.append(str(net))
     local_ip = req.get("local_ip") or ""
     if local_ip:
