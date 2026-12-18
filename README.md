@@ -10,8 +10,10 @@ de VPN é um plugin (um script), então é fácil acrescentar outros.
 ## Recursos
 
 - **Ícone na bandeja** com duas versões: escudo verde quando há alguma VPN
-  conectada e cinza quando não há nenhuma. O menu do ícone conecta e
-  desconecta cada VPN.
+  conectada e cinza quando não há nenhuma. Clique esquerdo abre o
+  gerenciador; clique direito abre o menu, que conecta e desconecta cada VPN.
+- **Ao sair com VPNs conectadas**, o app pergunta se deve desconectá-las ou
+  deixá-las rodando em segundo plano.
 - **Várias VPNs simultâneas**, independentes, cada uma com seu próprio
   processo e log.
 - **Janela de gerenciamento** com menu, barra de ferramentas (Conectar,
@@ -43,8 +45,9 @@ de VPN é um plugin (um script), então é fácil acrescentar outros.
 - Linux com ambiente gráfico e suporte a ícones de bandeja (AppIndicator).
   No GNOME puro, instale a extensão *AppIndicator and KStatusNotifierItem
   Support* (o Ubuntu já vem com ela).
-- Python 3.10 ou mais recente, com PyGObject (GTK 3), AppIndicator (ou
-  Ayatana AppIndicator) e libnotify.
+- Python 3.10 ou mais recente, com PyGObject (GTK 3), libnotify e, para o
+  ícone na bandeja, XApp (Cinnamon, MATE, Xfce) ou AppIndicator/Ayatana
+  (GNOME, KDE).
 - `sudo`: os clientes de VPN rodam como root (veja
   [Privilégios](#privilégios-e-segurança)).
 - Para cada tipo de VPN que for usar:
@@ -64,7 +67,7 @@ outras distribuições, instale os pacotes equivalentes.
 **1. Baixe o projeto**
 
 Escolha uma das formas abaixo. Em todas, use uma pasta de nome fixo: o
-autostart (passo 5) grava o caminho dela.
+atalho do menu (passo 5) grava o caminho dela.
 
 *Uma versão publicada (recomendado).* Veja a versão mais recente em
 [Releases](https://github.com/sbaron81/ultimatevpngui/releases) e ajuste
@@ -98,6 +101,14 @@ cd ultimatevpngui
 ```bash
 sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-notify-0.7 \
                  gir1.2-ayatanaappindicator3-0.1 iproute2 procps
+```
+
+No Cinnamon, MATE ou Xfce, instale também a XApp. Com ela, o clique
+esquerdo no ícone abre o gerenciador e o direito abre o menu (o Linux Mint
+já vem com ela):
+
+```bash
+sudo apt install gir1.2-xapp-1.0
 ```
 
 **3. Instale os clientes de VPN (plugins OpenVPN e FortiClient SSL)**
@@ -144,20 +155,17 @@ Rode-o de novo sempre que atualizar o projeto.
 > `/etc/sudoers.d/ultimatevpngui-ipsec`. Desconecte as VPNs antes de
 > atualizar.
 
-**5. (Opcional) Iniciar junto com a sessão**
+**5. Crie o atalho no menu de aplicativos**
 
 ```bash
-mkdir -p ~/.config/autostart
-cat > ~/.config/autostart/ultimatevpngui.desktop <<EOF
-[Desktop Entry]
-Type=Application
-Name=UltimateVPNGUI
-Comment=Gerenciador de VPNs
-Exec=$PWD/bin/ultimatevpngui.py
-Icon=$PWD/icons/ultimatevpngui-connected.svg
-X-GNOME-Autostart-enabled=true
-EOF
+./install/install-desktop.sh --autostart
 ```
+
+Não usa `sudo`: cria o atalho **UltimateVPNGUI** no menu de aplicativos, só
+para o seu usuário. Com `--autostart`, o app também inicia junto com a
+sessão, só com o ícone na bandeja (sem abrir a janela). Sem essa opção, só
+o atalho é criado. Para remover os dois, use
+`./install/install-desktop.sh --uninstall`.
 
 ## Atualização
 
@@ -183,13 +191,14 @@ EOF
    ```
 
    *Com git, no `main`:* `git pull`
-3. Rode o instalador de novo. Os helpers root são uma cópia em
+3. Rode os instaladores de novo. Os helpers root são uma cópia em
    `/usr/local/libexec/ultimatevpngui/` e **não se atualizam sozinhos**:
 
    ```bash
    sudo ./install/install-helpers.sh
+   ./install/install-desktop.sh --autostart   # ou sem --autostart
    ```
-4. Abra o app de novo (`./bin/ultimatevpngui.py`).
+4. Abra o app de novo pelo menu de aplicativos.
 
 Seus perfis ficam em `~/.config/ultimatevpngui/`, fora da pasta do projeto, e
 não são afetados pela atualização. Veja o que mudou em cada versão em
@@ -197,13 +206,24 @@ não são afetados pela atualização. Veja o que mudou em cada versão em
 
 ## Uso
 
-```bash
-./bin/ultimatevpngui.py
-```
+Abra **UltimateVPNGUI** no menu de aplicativos (ou rode
+`./bin/ultimatevpngui.py`). O gerenciador abre e o app fica na bandeja do
+sistema. Abrir o app de novo não cria outro ícone: só traz a janela de volta.
 
-O app fica na bandeja do sistema.
+**Ícone na bandeja.** O comportamento depende do ambiente gráfico:
 
-1. No menu do ícone, clique em **Abrir gerenciador**.
+| Ambiente | Clique esquerdo | Clique direito |
+|---|---|---|
+| Cinnamon, MATE, Xfce (com XApp) | abre o gerenciador | menu |
+| GNOME (extensão AppIndicator), KDE | menu | menu |
+
+No GNOME e no KDE o ícone usa o AppIndicator, cujo protocolo não avisa o app
+sobre cliques: qualquer clique abre o menu. Nesse caso, use **Abrir
+gerenciador**, o primeiro item do menu, ou o **clique do meio** no ícone.
+Para forçar um modo, defina `ULTIMATEVPNGUI_TRAY=xapp` ou
+`ULTIMATEVPNGUI_TRAY=appindicator`.
+
+1. Abra o gerenciador.
 2. Em **Adicionar ▾**, escolha o tipo de VPN e preencha o formulário. Campos
    com `*` são obrigatórios.
 3. Selecione a VPN e clique em **Conectar** (ou dê duplo clique). Nas VPNs
@@ -213,7 +233,11 @@ O app fica na bandeja do sistema.
 
 Também dá para conectar e desconectar direto pelo menu do ícone. Fechar a
 janela só a esconde; para encerrar o app, use **Sair** (no menu do ícone ou
-em Arquivo).
+em Arquivo). Se houver VPNs conectadas, o app pergunta:
+- **Desconectar e sair:** encerra as VPNs e depois o app;
+- **Manter conectadas e sair:** as VPNs continuam rodando em segundo plano.
+  Ao abrir o app de novo, ele mostra as que continuam conectadas;
+- **Cancelar:** o app continua aberto.
 
 Atalhos: `Ctrl+F` busca, `F5` recarrega os perfis, `Ctrl+E` edita,
 `Ctrl+D` copia, `Delete` exclui.
@@ -388,8 +412,8 @@ Os logs aparecem na aba **Logs** da janela.
 ```
 bin/ultimatevpngui.py            launcher
 ultimatevpngui/                  pacote Python
-  app.py                         ponto de entrada
-  tray.py                        ícone da bandeja (AppIndicator)
+  app.py                         ponto de entrada (instância única; --tray)
+  tray.py                        ícone da bandeja (XApp ou AppIndicator)
   gui.py                         janela principal (GTK 3)
   dialogs.py                     formulários OpenVPN / FortiClient SSL
   browsers.py                    navegadores permitidos para o login SAML
@@ -407,6 +431,7 @@ scripts/                         plugins (um executável por tipo de VPN)
 libexec/vpn-process-helper.py    helper root do openvpn/openfortivpn
 libexec/ipsec-vici-helper.py     helper root do IPsec (strongSwan/VICI)
 install/install-helpers.sh       instala os helpers e a regra do sudoers
+install/install-desktop.sh       atalho no menu de aplicativos e autostart
 vendor/                          biblioteca Python VICI (conferida por SHA256)
 icons/                           ícones da bandeja
 conf/                            modelos de perfil (editor de texto)
