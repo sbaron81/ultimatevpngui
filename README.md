@@ -74,7 +74,7 @@ atalho do menu (passo 5) grava o caminho dela.
 `VERSAO`:
 
 ```bash
-VERSAO=0.1.0
+VERSAO=0.2.0
 mkdir -p ~/.local/opt
 curl -L "https://github.com/sbaron81/ultimatevpngui/archive/refs/tags/v${VERSAO}.tar.gz" \
   | tar -xz -C ~/.local/opt
@@ -85,7 +85,7 @@ cd ~/.local/opt/ultimatevpngui
 *Com git, numa versão publicada:*
 
 ```bash
-git clone --branch v0.1.0 https://github.com/sbaron81/ultimatevpngui.git
+git clone --branch v0.2.0 https://github.com/sbaron81/ultimatevpngui.git
 cd ultimatevpngui
 ```
 
