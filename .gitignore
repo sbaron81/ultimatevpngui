@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Ambientes virtuais
+bzt/
+venv/
+.venv/
+env/
+
+# Editores / sistema
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Perfis, credenciais e logs locais (nunca versionar)
+*.auth
+*.psk
+*.log
